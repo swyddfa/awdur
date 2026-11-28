@@ -516,7 +516,7 @@ class ProjectTimeline:
         return self.revisions[key]
 
     def __iter__(self):
-        yield from self.revisions.items()
+        yield from sorted(self.revisions.items(), key=folgzettel_sort)
 
     @classmethod
     def from_manifest(cls, manifest: Manifest, project_name: str):
