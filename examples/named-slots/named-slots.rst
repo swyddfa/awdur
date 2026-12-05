@@ -16,7 +16,7 @@ Going by the notes in the `guide <https://github.com/kanaka/mal/blob/master/proc
            self.tokens = []
            self.pos = 0
 
-   {{ insert(slots['reader-methods'], indent=4) }}
+   {{ insert(file.slots['reader-methods'], indent=4) }}
 
 It is responsible for managing a stream of tokens and should provide the following methods
 

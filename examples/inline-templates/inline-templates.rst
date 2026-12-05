@@ -26,22 +26,17 @@ A template can be defined using the ``.. awdur:template::`` directive.
 
    {% extends "default" %}
 
-   {% block header %};;; {{ output.path.name }} --- Description
+   {% block header %};;; {{ file.path.name }} --- Description
 
    {% endblock %}
 
    {% block footer %}
-   (provide '{{ output.path.stem }})
+   (provide '{{ file.path.stem }})
    {% endblock %}
 
 
 Using Templates
 ---------------
-
-To apply a template to a file, use the ``awdur:file::`` directive.
-
-.. awdur:file:: *.el
-   :use-template: elisp-module
 
 For example, the code block below defines a function to compute the area of a triangle.
 
@@ -51,7 +46,7 @@ For example, the code block below defines a function to compute the area of a tr
    (defun triangle-area (a b c)
      (* 0.5 a b))
 
-And this defines a function to compute the perimeter, note that now we've the template once we don't need to repeat it.
+And this defines a function to compute the perimeter.
 
 .. code:: emacs-lisp
    :in-file: triangle.el
@@ -69,3 +64,9 @@ Of course, the whole point of defining a template is being able to reuse it acro
 
    (defun rectangle-perimeter (w h)
      (* 2 (+ w h))
+
+
+To apply the template to the above files, use the ``awdur:file::`` directive.
+
+.. awdur:file:: *.el
+   :use-template: elisp-module

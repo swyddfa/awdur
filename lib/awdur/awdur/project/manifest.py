@@ -1,20 +1,23 @@
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 import hashlib
+import json
 import logging
 import operator
 import pathlib
 import sqlite3
+import tomllib
 import typing
 
-from .db import ASCII
-from .db import Artifact
-from .db import Blob
-from .db import Manifest
-from .db import Rcvfrom
-from .db import Tag
-from .db import User
+from awdur.project.db import ASCII
+from awdur.project.db import Artifact
+from awdur.project.db import Blob
+from awdur.project.db import Manifest
+from awdur.project.db import Rcvfrom
+from awdur.project.db import Tag
+from awdur.project.db import User
 
 if typing.TYPE_CHECKING:
     from .db import FilePermissions
@@ -288,6 +291,9 @@ class AwdurManifestBuilder(ManifestBuilder):
         """Records the set of source filename that should be considered stale and
         removed."""
 
+        self.projects = load_projects_from_manifest(self.manifest, self.db)
+        """The projects defined by this manifest."""
+
         self.stale_fragments: set[str] = set()
         """Records the set of framgents that have been marked as stale and can be
         overwritten/discarded."""
@@ -306,10 +312,11 @@ class AwdurManifestBuilder(ManifestBuilder):
         for filename in self.stale_fragments:
             self.manifest.delete_file(pathlib.Path(filename))
 
+        # Record project state
+        self._save_projects()
+
         # Record the projects defined.
-        projects = sorted(
-            {p.split("/")[1] for p in self.manifest.files if p.startswith("project/")}
-        )
+        projects = list(self.projects.keys())
         _ = self.add_tag("projects", ",".join(projects))
         return super().finish()
 
@@ -356,7 +363,7 @@ class AwdurManifestBuilder(ManifestBuilder):
         code: str,
         srcpath: str,
         destpath: str,
-        project: str,
+        project_name: str,
         revision: str = "1",
         slot: str = "content",
     ) -> tuple[Manifest.File, FileStatus]:
@@ -373,7 +380,7 @@ class AwdurManifestBuilder(ManifestBuilder):
         destpath
            The filename within the project to associate the fragment with.
 
-        project
+        project_name
            The destination project's name.
 
         revision
@@ -388,27 +395,29 @@ class AwdurManifestBuilder(ManifestBuilder):
            The fragment's manifest record and a string indicating if it is new, updated
            or unchanged.
         """
-        # Add a fragment to map the code to its destination in the project.
-        #
-        # To try and minimise the amount of random re-ordering of fragments within a
-        # slot we'll include the srcpath in the fragment path...
-        frag_prefix = "/".join(
-            [
-                "project",
-                project,
-                "file",
-                destpath,
-                slot,
-                revision,
-                srcpath.replace("/", "-") + ":",
-            ]
-        )
-        return self._add_fragment(frag_prefix, code)
+        frag_prefix = f"fragment/{srcpath.removeprefix('src/')}"
+        fragment, status = self._add_fragment_blob(frag_prefix, code)
 
-    def _add_fragment(
+        # Add the fragment to the project.
+        if (project := self.projects.get(project_name)) is None:
+            self.projects[project_name] = project = Project.create(project_name)
+
+        if (file := project.files.get(destpath)) is None:
+            project.files[destpath] = file = FileSpecification()
+
+        if (filerev := file.revisions.get(revision)) is None:
+            file.revisions[revision] = filerev = FileRevision()
+
+        filerev.fragments[fragment.blob] = CodeFragment(
+            slot, fragment.filename, order=len(filerev.fragments) + 1
+        )
+
+        return fragment, status
+
+    def _add_fragment_blob(
         self, frag_prefix: str, code: str
     ) -> tuple[Manifest.File, FileStatus]:
-        """Add the given fragment, reusing slots where possible."""
+        """Add the given fragment, saving it the db as a blob."""
 
         fragments = list(self.manifest.find_files(prefix=frag_prefix))
         stale_fragments = [f for f in fragments if f.filename in self.stale_fragments]
@@ -419,7 +428,7 @@ class AwdurManifestBuilder(ManifestBuilder):
             fragment, status = self.add_file(fragment.filename, code)
         else:
             frag_id = len(fragments) + 1
-            frag_path = f"{frag_prefix}{frag_id}"
+            frag_path = f"{frag_prefix}/{frag_id}"
             fragment, status = self.add_file(frag_path, code)
 
         # Make sure if this was considered a stale blob we undo that.
@@ -429,57 +438,273 @@ class AwdurManifestBuilder(ManifestBuilder):
     def set_file_properties(
         self,
         filename: str,
-        project: str,
-        permissions: FilePermissions | None = None,
+        project_name: str,
+        executable: str | bool | None = None,
         template: str | None = None,
         revision: str = "1",
-    ) -> tuple[Manifest.File, FileStatus]:
+    ):
         """Set additional properties for the given filename.
 
         Parameters
         ----------
         filename
-           An exact filename, or a filename glob pattern to apply the properties to
+           An exact filename, or a filename glob pattern to apply the properties to.
 
-        project
-           The project name
+        project_name
+           The project name.
 
-        permissions
-           If set, set the file's permissions
+        executable
+           If set, mark the file as executable.
 
         template
-           If set, use the given template name
+           If set, use the given template name.
 
         revision
            The revision at which the settings apply.
         """
-        lines: list[str] = []
-        if template is not None:
-            lines.append(f"template: {template}")
+        if (project := self.projects.get(project_name)) is None:
+            self.projects[project_name] = project = Project.create(project_name)
 
-        if permissions is not None:
-            lines.append(f"permissions: {permissions}")
+        if "*" in filename:
+            # Create a project profile and apply it to the filename pattern
+            profile_name = f"{filename}-profile"
+            profiles = project.properties.profile
+            profiles[profile_name] = props = FileProperties()
 
-        content = "\n".join(lines)
+            project.properties.filetypes[filename] = profile_name
+        else:
+            # Apply to a specific file.
+            if (file := project.files.get(filename)) is None:
+                project.files[filename] = file = FileSpecification()
 
-        fpath = f"project/{project}/setting/{filename}/{revision}"
-        return self.add_file(fpath, content)
+            if (filerev := file.revisions.get(revision)) is None:
+                file.revisions[revision] = filerev = FileRevision()
 
-    def add_template(
-        self, name: str, content: str, project: str
-    ) -> tuple[Manifest.File, FileStatus]:
+            props = filerev.properties
+
+        props.executable = executable
+        props.template = template
+
+    def add_template(self, name: str, content: str, project_name: str):
         """Define a new code template for a project.
 
         Parameters
         ----------
         name
-           The name of the template
+           The name of the template.
 
-        code
-           The content of the template
+        content
+           The content of the template.
 
-        project
+        project_name
            The project's name.
         """
-        fpath = f"project/{project}/template/{name}"
-        return self.add_file(fpath, content)
+        if (project := self.projects.get(project_name)) is None:
+            self.projects[project_name] = project = Project.create(project_name)
+
+        templates = project.properties.templates
+        templates[name] = content
+
+    def _save_projects(self):
+        """Save project state to the manifest."""
+
+        for project in self.projects.values():
+            self.add_file(
+                f"project/{project.name}/properties",
+                json.dumps(dataclasses.asdict(project.properties), indent=2),
+            )
+
+            for filepath, file in project.files.items():
+                self.add_file(
+                    f"project/{project.name}/file/{filepath}",
+                    json.dumps(dataclasses.asdict(file), indent=2),
+                )
+
+
+def load_projects_from_manifest(
+    manifest: Manifest, db: sqlite3.Connection
+) -> dict[str, Project]:
+    """Load the projects defined by the current state of the given manifest."""
+    projects = {"default": Project.default()}
+
+    for file in manifest.find_files(prefix="project/"):
+        _, name, kind, *path = file.filename.split("/")
+
+        if (project := projects.get(name)) is None:
+            projects[name] = project = Project.create(name)
+
+        match kind:
+            case str("file"):
+                if (content := Artifact.find(db, uuid=file.blob)) is None:
+                    raise RuntimeError(f"Unable to locate content for file: {file!r}")
+
+                project.files["/".join(path)] = FileSpecification.fromdict(
+                    json.loads(content.text)
+                )
+
+            case str("properties"):
+                if (content := Artifact.find(db, uuid=file.blob)) is None:
+                    raise RuntimeError(
+                        f"Unable to locate properties for project: {project!r}"
+                    )
+
+                project.properties = ProjectProperties.fromdict(
+                    json.loads(content.text)
+                )
+
+            case _:
+                raise RuntimeError(f"Unknown artifact kind {kind!r}")
+
+    return projects
+
+
+DEFAULT_PROPERTIES = pathlib.Path(__file__).parent / "default.toml"
+
+
+@dataclasses.dataclass
+class Project:
+    """Represents a code project."""
+
+    name: str
+    """The project name"""
+
+    properties: ProjectProperties
+    """The project's settings"""
+
+    files: dict[str, FileSpecification] = dataclasses.field(default_factory=dict)
+
+    @classmethod
+    def default(cls):
+        """Return the default project instance."""
+        obj = tomllib.loads(DEFAULT_PROPERTIES.read_text())
+        properties = ProjectProperties.fromdict(obj)
+
+        return cls(name="default", properties=properties)
+
+    @classmethod
+    def create(cls, name: str):
+        """Create a project with the given name."""
+        return cls(name=name, properties=ProjectProperties(base="default"))
+
+
+@dataclasses.dataclass
+class ProjectProperties:
+    """Represents project level properties."""
+
+    base: str | None = dataclasses.field(default=None)
+    """The base project to inherit from."""
+
+    filetypes: dict[str, str] = dataclasses.field(default_factory=dict)
+    """Maps filename patterns to settings profiles."""
+
+    profile: dict[str, FileProperties] = dataclasses.field(default_factory=dict)
+    """Settings profiles defined by the project."""
+
+    templates: dict[str, str] = dataclasses.field(default_factory=dict)
+    """Templates defined in the project"""
+
+    @classmethod
+    def fromdict(cls, obj):
+        """Create an instance from the given dictionary"""
+        if isinstance(profiles := obj.get("profile"), dict):
+            for name, value in profiles.items():
+                profiles[name] = FileProperties.fromdict(value)
+
+        return cls(**obj)
+
+
+@dataclasses.dataclass
+class FileSpecification:
+    """Holds the information necessary to describe the evolution of a file within a
+    project."""
+
+    revisions: dict[str, FileRevision] = dataclasses.field(default_factory=dict)
+    """The file's revision."""
+
+    @classmethod
+    def fromdict(cls, obj):
+        if isinstance(revisions := obj.get("revisions"), dict):
+            for name, value in revisions.items():
+                revisions[name] = FileRevision.fromdict(value)
+
+        return cls(**obj)
+
+
+@dataclasses.dataclass
+class FileProperties:
+    """Represents the properties that can be applied to a file."""
+
+    base: str | None = dataclasses.field(default=None)
+    """The base profile to inherit from."""
+
+    comment: CommentSettings | None = dataclasses.field(default=None)
+    """Comment settings"""
+
+    executable: bool | None = dataclasses.field(default=None)
+    """If ``True`` the file should be marked as executable when exported."""
+
+    license: str | None = dataclasses.field(default=None)
+    """The file's license. Should be an SPDX id."""
+
+    template: str | None = dataclasses.field(default=None)
+    """The template to use when constructing a file."""
+
+    @classmethod
+    def fromdict(cls, obj):
+        if isinstance(v := obj.get("comment"), dict):
+            obj["comment"] = CommentSettings.fromdict(v)
+
+        return cls(**obj)
+
+
+@dataclasses.dataclass
+class FileRevision:
+    """Represents the information necessary to assemble a file within a project at a
+    given revision."""
+
+    properties: FileProperties = dataclasses.field(default_factory=FileProperties)
+    """Properties applied to the file."""
+
+    fragments: dict[str, CodeFragment] = dataclasses.field(default_factory=dict)
+    """The fragments that comprise the file's content"""
+
+    @classmethod
+    def fromdict(cls, obj):
+        if isinstance(v := obj.get("properties"), dict):
+            obj["properties"] = FileProperties.fromdict(v)
+
+        if isinstance(fragments := obj.get("fragments"), dict):
+            for uuid, metadata in fragments.items():
+                fragments[uuid] = CodeFragment.fromdict(metadata)
+
+        return cls(**obj)
+
+
+@dataclasses.dataclass
+class CodeFragment:
+    """A reference to a code fragment."""
+
+    slot: str
+    """The named slot the fragment is assigned to."""
+
+    src: str
+    """The fragment source"""
+
+    order: int
+    """The fragment's sort order."""
+
+    @classmethod
+    def fromdict(cls, obj):
+        return cls(**obj)
+
+
+@dataclasses.dataclass
+class CommentSettings:
+    """Settings for comments."""
+
+    inline: str | None = dataclasses.field(default=None)
+    """The character(s) to use for inline comments."""
+
+    @classmethod
+    def fromdict(cls, obj):
+        return cls(**obj)

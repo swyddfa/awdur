@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import typing
+from sys import executable
 
 from docutils import nodes
 from docutils.transforms import Transform
@@ -60,7 +61,7 @@ class CodeMetdataVisitor(nodes.SparseNodeVisitor):
         _ = self.ctx_stack.pop()
 
     def visit_field(self, node: nodes.field):
-        """Set the context based on fields."""
+        """Update the current context based on field values."""
 
         try:
             name, value, *_ = node.children
@@ -72,6 +73,9 @@ class CodeMetdataVisitor(nodes.SparseNodeVisitor):
         for name, value in self.context.items():
             if name not in node.attributes and name in code_block.user_attributes:
                 node.attributes[name] = value
+
+    def depart_code_block(self, node: code_block):
+        """Nothing to do here."""
 
     def visit_project(self, node: project) -> None:
         """Project nodes define their own context scope."""
@@ -102,7 +106,9 @@ class ResolveProjectMetadataTransform(Transform):
 
     def apply(self):
         visitor = CodeMetdataVisitor(self.document)
-        _ = self.document.walk(visitor)
+        # .walk() only calls `visit_` methods, use .walkabout() to also call
+        # `depart_` methods!
+        _ = self.document.walkabout(visitor)
 
 
 class UpdateProjectTransform(Transform):
@@ -152,7 +158,7 @@ class UpdateProjectTransform(Transform):
             _ = manifest.set_file_properties(
                 filename,
                 project_name,
-                permissions=node.attributes.get("permissions"),
+                executable=node.attributes.get("executable"),
                 template=node.attributes.get("use-template"),
             )
 
@@ -174,7 +180,7 @@ class UpdateProjectTransform(Transform):
                             code,
                             srcpath=srcfile.filename,
                             destpath=filename,
-                            project=project_name,
+                            project_name=project_name,
                             slot=node.attributes.get("in-slot", "content"),
                             revision=node.attributes.get("at-revision", "1"),
                         )

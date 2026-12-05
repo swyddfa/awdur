@@ -14,16 +14,16 @@ Where no project name is given, the name ``default`` will be used as... well, th
 .. awdur:project::
 
    .. awdur:file:: hello.py
-      :permissions: x
+      :executable: #!/usr/bin/env python
 
-Setting ``:permissions: x`` above will make ``hello.py`` executable when it is exported.
-The code below is contains the file's implementation.
+      Setting ``:executable: #!/usr/bin/env python`` above will both mark ``hello.py`` as executable when it is exported and insert the given string as the file's shebang.
+      The file's implementation is simple enough sowe may as well include it here as well.
 
-.. code:: python
-   :in-file: hello.py
+      .. code:: python
 
-   #!/usr/bin/env python
-   print("Hello, World!")
+         print("Hello, World!")
+
+      Since the ``.. code::`` directive is nested below both the project and the file directives, ``awdur`` is able to infer all the necessary context and we don't have to provide any additional options.
 
 Shapes
 ------
@@ -49,12 +49,12 @@ The following template is used when defining an elisp module in this project.
 
    {% extends "default" %}
 
-   {% block header %};;; {{ output.path.name }} --- Description
+   {% block header %};;; {{ file.path.name }} --- Description
 
    {% endblock %}
 
    {% block footer %}
-   (provide '{{ output.path.stem }})
+   (provide '{{ file.path.stem }})
    {% endblock %}
 
 
