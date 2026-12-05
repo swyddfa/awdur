@@ -14,7 +14,6 @@ import pathlib
 import struct
 import typing
 import zlib
-from re import escape
 
 if typing.TYPE_CHECKING:
     import sqlite3
@@ -926,3 +925,42 @@ def delta_checksum(content: bytes) -> int:
         value += (b1 << 24) + (b2 << 16) + (b3 << 8) + b4
 
     return value & 0xFFFFFFFF
+
+
+def get_project_manifest(
+    db: sqlite3.Connection, project: str, revision: str | None
+) -> Artifact | None:
+    """Return the blob containing the given project's manifest at the given revision.
+
+    Parameters
+    ----------
+    db
+       The database connection to use.
+
+    project
+       The project name to fetch
+
+    revision
+       The revision to retrieve. If not given, the latest revision is returned.
+
+    Returns
+    -------
+    Artifact | None
+       The requested project manifest, if found.
+    """
+    cursor = db.execute(
+        "SELECT rid FROM awdur_project_revisions "
+        "WHERE project = ? AND rev LIKE ? "
+        "ORDER BY rev DESC, rid DESC LIMIT 1",
+        (project, revision or "%"),
+    )
+    if (row := cursor.fetchone()) is None:
+        return None
+
+    rid = row[0]
+    if (blob := Artifact.find(db, rid=rid)) is None:
+        raise RuntimeError(
+            f"Unable to get manifest for project {project!r}, blob rid={rid} not found"
+        )
+
+    return blob

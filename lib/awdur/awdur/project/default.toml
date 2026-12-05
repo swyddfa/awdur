@@ -1,0 +1,45 @@
+# The default / base project definition
+[filetypes]
+"*.s" = "asm"
+"*.py" = "python"
+
+[profile.default]
+template = "default"
+
+[profile.asm]
+base = "default"
+template = "asm"
+
+[profile.python]
+base = "default"
+comment = { inline = "#" }
+
+[templates]
+default = """
+{%- block header %}
+{%- if file.executable is string -%}{{ file.executable }}
+{% endif %}
+{%- if file.license -%}{{ file.comment.inline }} SPDX-License-Identifier: {{ file.license }}{%- endif -%}
+{%- endblock %}
+{%- block content %}{{ insert(file.slots.content) }}{%- endblock %}
+{% block footer %}{%- endblock %}
+"""
+
+asm = '''
+{%- extends "default" -%}
+{%- block content -%}
+{{ insert(file.slots.content) }}
+.text
+{{ insert(file.slots.text) }}
+{%- if slots.data -%}
+
+.data
+{{ insert(file.slots.data) }}
+{%- endif -%}
+{%- if slots.bss -%}
+
+.bss
+{{ insert(file.slots.bss) }}
+{%- endif -%}
+{%- endblock -%}
+'''

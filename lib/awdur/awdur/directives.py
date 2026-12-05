@@ -136,11 +136,6 @@ class project(nodes.General, nodes.Element):
     )
 
 
-def file_permissions(value: str) -> str:
-    """Validate that the value given is a valid file permission"""
-    return directives.choice(value, ("w", "x"))
-
-
 class FileDirective(Directive):
     """A directive that sets file level settings for one or more files."""
 
@@ -152,7 +147,7 @@ class FileDirective(Directive):
     option_spec: dict[str, Callable[[str], str]] = {
         "in-project": directives.unchanged,
         "use-template": directives.unchanged,
-        "permissions": file_permissions,
+        "executable": directives.unchanged,
     }
 
     def run(self):
